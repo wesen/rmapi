@@ -17,22 +17,22 @@ const (
 	defaultDeviceDesc string = "desktop-linux"
 )
 
-func AuthHttpCtx(reAuth, nonInteractive bool) *transport.HttpClientCtx {
+func AuthHttpCtx(reAuth, nonInteractive bool) (*transport.HttpClientCtx, error) {
 	configPath, err := config.ConfigPath()
 	if err != nil {
-		log.Error.Fatal("failed to get config path")
+		return nil, fmt.Errorf("failed to get config path: %w", err)
 	}
 	authTokens := config.LoadTokens(configPath)
 	httpClientCtx := transport.CreateHttpClientCtx(authTokens)
 
 	if authTokens.DeviceToken == "" {
 		if nonInteractive {
-			log.Error.Fatal("missing token, not asking, aborting")
+			return nil, fmt.Errorf("missing device token and non-interactive mode enabled; run `rmapi account` to register a device token")
 		}
 		deviceToken, err := newDeviceToken(&httpClientCtx, readCode())
 
 		if err != nil {
-			log.Error.Fatal("failed to crete device token from on-time code")
+			return nil, fmt.Errorf("failed to create device token from one-time code: %w", err)
 		}
 
 		log.Trace.Println("device token", deviceToken)
@@ -49,8 +49,31 @@ func AuthHttpCtx(reAuth, nonInteractive bool) *transport.HttpClientCtx {
 		if err == transport.ErrUnauthorized {
 			log.Trace.Println("Invalid deviceToken, resetting")
 			authTokens.DeviceToken = ""
+			httpClientCtx.Tokens.DeviceToken = ""
+			authTokens.UserToken = ""
+			httpClientCtx.Tokens.UserToken = ""
+			config.SaveTokens(configPath, authTokens)
+
+			if nonInteractive {
+				return nil, fmt.Errorf("device token rejected (401); run `rmapi reset` then `rmapi account` to re-register")
+			}
+
+			// Interactive recovery: prompt for a new one-time code to obtain a fresh device token,
+			// then retry fetching a user token once.
+			deviceToken, err2 := newDeviceToken(&httpClientCtx, readCode())
+			if err2 != nil {
+				return nil, fmt.Errorf("failed to create device token from one-time code after 401: %w", err2)
+			}
+			authTokens.DeviceToken = deviceToken
+			httpClientCtx.Tokens.DeviceToken = deviceToken
+			config.SaveTokens(configPath, authTokens)
+
+			userToken, err = newUserToken(&httpClientCtx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create user token after re-registering device: %w", err)
+			}
 		} else if err != nil {
-			log.Error.Fatalln("failed to create user token from device token", err)
+			return nil, fmt.Errorf("failed to create user token from device token: %w", err)
 		}
 
 		log.Trace.Println("user token:", userToken)
@@ -61,7 +84,7 @@ func AuthHttpCtx(reAuth, nonInteractive bool) *transport.HttpClientCtx {
 		config.SaveTokens(configPath, authTokens)
 	}
 
-	return &httpClientCtx
+	return &httpClientCtx, nil
 }
 
 func readCode() string {
@@ -89,7 +112,6 @@ func newDeviceToken(http *transport.HttpClientCtx, code string) (string, error) 
 	err := http.Post(transport.EmptyBearer, config.NewTokenDevice, req, &resp)
 
 	if err != nil {
-		log.Error.Fatal("failed to create a new device token")
 		return "", err
 	}
 

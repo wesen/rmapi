@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/juruen/rmapi/api"
 	"github.com/juruen/rmapi/config"
@@ -60,17 +61,31 @@ Offline Commands:
 	var userInfo *api.UserInfo
 
 	for i := 0; i < AUTH_RETRIES; i++ {
-		authCtx := api.AuthHttpCtx(i > 0, *ni)
+		authCtx, err2 := api.AuthHttpCtx(i > 0, *ni)
+		if err2 != nil {
+			log.Trace.Println(err2)
+			err = err2
+			if i < AUTH_RETRIES-1 {
+				time.Sleep(time.Duration(250*(1<<i)) * time.Millisecond)
+			}
+			continue
+		}
 
 		userInfo, err = api.ParseToken(authCtx.Tokens.UserToken)
 		if err != nil {
 			log.Trace.Println(err)
+			if i < AUTH_RETRIES-1 {
+				time.Sleep(time.Duration(250*(1<<i)) * time.Millisecond)
+			}
 			continue
 		}
 
 		ctx, err = api.CreateApiCtx(authCtx, userInfo.SyncVersion)
 		if err != nil {
 			log.Trace.Println(err)
+			if i < AUTH_RETRIES-1 {
+				time.Sleep(time.Duration(250*(1<<i)) * time.Millisecond)
+			}
 		} else {
 			break
 		}
